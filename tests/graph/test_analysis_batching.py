@@ -38,3 +38,37 @@ def test_prepare_analysis_batches_uses_eligible_postings(monkeypatch):
     ]
 
     assert batch_ids == ["1", "2", "3"]
+
+def test_prepare_analysis_batches_handles_201_postings(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "app.graph.builder.get_settings",
+        lambda: SimpleNamespace(ANALYSIS_BATCH_SIZE=50),
+    )
+
+    postings = [
+        {"posting_id": str(i)}
+        for i in range(201)
+    ]
+
+    result = prepare_analysis_batches_node({
+        "eligible_postings": postings,
+    })
+
+    batches = result["analysis_batches"]
+
+    assert len(batches) == 5
+    assert [len(batch) for batch in batches] == [
+        50, 50, 50, 50, 1
+    ]
+
+    flattened = [
+        posting
+        for batch in batches
+        for posting in batch
+    ]
+
+    assert flattened == postings
+    assert result["current_batch_index"] == 0
+    assert result["batch_results"] == []

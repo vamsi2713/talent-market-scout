@@ -51,3 +51,25 @@ def test_batching_preserves_all_postings():
     ]
 
     assert flattened == postings
+
+def test_more_than_200_postings_are_split_correctly():
+    postings = [
+        {"posting_id": str(i)}
+        for i in range(201)
+    ]
+
+    batches = create_analysis_batches(postings, 50)
+
+    assert len(batches) == 5
+    assert [len(batch) for batch in batches] == [
+        50, 50, 50, 50, 1
+    ]
+
+    flattened = [
+        posting
+        for batch in batches
+        for posting in batch
+    ]
+
+    assert flattened == postings
+    assert all(len(batch) <= 50 for batch in batches)
