@@ -140,6 +140,41 @@ class FakeGeminiModel:
         self.structured_schemas.append(schema)
         return FakeStructuredModel(schema)
 
+class RetryingFakeGeminiModel(FakeGeminiModel):
+    """Simulate three search attempts with two retries."""
+
+    def __init__(self):
+        super().__init__()
+        self.invocation_messages = []
+
+    def invoke(self, messages):
+        self.invoke_count += 1
+        self.invocation_messages.append(messages)
+
+        if self.invoke_count in (1, 3, 5):
+            attempt = (self.invoke_count + 1) // 2
+
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "search_jobs",
+                        "args": {
+                            "query": "Python Backend Developer",
+                            "location": "Bengaluru",
+                            "results_per_page": 50,
+                            "page": 1,
+                            "target_postings": 100,
+                            "date_range_days": 30 * attempt,
+                        },
+                        "id": f"mock-retry-call-{attempt}",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+
+        return AIMessage(content="Search attempt completed.")
+
 
 @pytest.fixture
 def fake_settings():
@@ -291,3 +326,154 @@ def test_full_market_scout_workflow(monkeypatch, fake_settings):
         BatchQualitativeAnalysis,
         BriefNarrative,
     ]
+
+def test_full_workflow_exhausts_two_retries_and_preserves_postings(
+    monkeypatch,
+    fake_settings,
+):
+    """Verify the complete retry workflow without external APIs."""
+
+    fake_model = RetryingFakeGeminiModel()
+
+    monkeypatch.setattr(
+        builder,
+        "get_settings",
+        lambda: fake_settings,
+    )
+
+    monkeypatch.setattr(
+        builder,
+        "ChatGoogleGenerativeAI",
+        lambda **kwargs: fake_model,
+    )
+
+    # Create five unique relevant postings per attempt.
+    attempt_postings = []
+
+    for attempt in range(1, 4):
+        postings = create_mock_postings(5)
+
+        for index, posting in enumerate(postings, start=1):
+            posting["posting_id"] = (
+                f"attempt-{attempt}-job-{index:03d}"
+            )
+
+        attempt_postings.append(postings)
+
+    search_call_count = 0
+    search_arguments = []
+
+    @tool("search_jobs")
+    def fake_search_jobs(
+        query: str,
+        location: str,
+        results_per_page: int = 50,
+        page: int = 1,
+        target_postings: int = 100,
+        date_range_days: int = 30,
+    ) -> dict:
+        """Return a different small result set for each attempt."""
+
+        nonlocal search_call_count
+
+        search_call_count += 1
+        search_arguments.append(
+            {
+                "query": query,
+                "location": location,
+                "target_postings": target_postings,
+                "date_range_days": date_range_days,
+            }
+        )
+
+        current_postings = list(
+            attempt_postings[search_call_count - 1]
+        )
+
+        # Deliberately return an old posting again to verify deduplication.
+        if search_call_count > 1:
+            current_postings.append(
+                attempt_postings[0][0]
+            )
+
+        return {
+            "query": query,
+            "location": location,
+            "target_postings": target_postings,
+            "date_range_days": date_range_days,
+            "total_available": len(current_postings),
+            "returned_count": len(current_postings),
+            "pages_fetched": 1,
+            "excluded_old": 0,
+            "excluded_undated": 0,
+            "target_met": False,
+            "postings": current_postings,
+        }
+
+    monkeypatch.setattr(
+        builder,
+        "search_jobs",
+        fake_search_jobs,
+    )
+
+    graph = builder.build_graph(enable_retrieval=True)
+
+    result = graph.invoke(
+        {
+            "request": {
+                "role": "Python Backend Developer",
+                "location": "Bengaluru",
+                "seniority": "mid",
+                "work_mode": "any",
+                "currency": "INR",
+                "salary_period": "yearly",
+            }
+        },
+        config={
+            "configurable": {
+                "thread_id": "retry-workflow-integration-test",
+            }
+        },
+    )
+
+    # Three searches: initial attempt + two retries.
+    assert search_call_count == 3
+    assert fake_model.invoke_count == 6
+
+    # Each attempt contributes five new postings.
+    assert len(result["postings"]) == 15
+    assert len(result["seen_posting_ids"]) == 15
+    assert len(set(result["seen_posting_ids"])) == 15
+
+    # The graph must exhaust both retries.
+    assert result["search_attempt"] == 2
+    assert result["retrieval_metadata"]["sufficient"] is False
+    assert result["relevance_metrics"]["eligible_count"] == 15
+
+    # Verify the retry instructions reached the model.
+    first_retry_messages = fake_model.invocation_messages[2]
+    second_retry_messages = fake_model.invocation_messages[4]
+
+    assert any(
+        "Python Backend Engineer" in str(message.content)
+        for message in first_retry_messages
+        if hasattr(message, "content")
+    )
+
+    assert any(
+        '"date_range_days": 90' in str(message.content)
+        for message in second_retry_messages
+        if hasattr(message, "content")
+    )
+
+    # The graph must continue despite insufficient results.
+    assert len(result["analysis_batches"]) == 1
+    assert result["aggregated_results"]["analyzed_posting_count"] == 15
+    assert result["final_brief"] is not None
+    assert result["markdown_report"]
+    assert result["execution_status"] == "report_completed"
+
+    assert any(
+        "Maximum search retries exhausted" in warning
+        for warning in result["warnings"]
+    )
