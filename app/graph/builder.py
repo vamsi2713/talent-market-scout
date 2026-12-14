@@ -4,7 +4,8 @@ from app.schemas.analysis import MarketRecommendations
 from app.services.relevance import evaluate_postings
 from app.services.batching import create_analysis_batches
 
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import HumanMessage, ToolMessage, RemoveMessage
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -971,7 +972,8 @@ def broaden_search_node(state: ScoutState) -> dict[str, Any]:
         "search_attempt": next_attempt,
         "tool_call_count": 0,
         "messages": [
-            HumanMessage(content=prompt)
+            RemoveMessage(id=REMOVE_ALL_MESSAGES),
+            HumanMessage(content=prompt),
         ],
         "retrieval_metadata": {
             **state.get("retrieval_metadata", {}),

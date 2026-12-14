@@ -378,18 +378,20 @@ def search_jobs(
                 if len(results) < results_per_page:
                     break
 
-    except httpx.TimeoutException as exc:
-        raise RuntimeError("Adzuna API request timed out.") from exc
+    except httpx.TimeoutException:
+        raise RuntimeError(
+            "Adzuna API request timed out."
+        ) from None
 
     except httpx.HTTPStatusError as exc:
         raise RuntimeError(
             f"Adzuna returned HTTP {exc.response.status_code}."
-        ) from exc
+        ) from None
 
-    except httpx.RequestError as exc:
+    except httpx.RequestError:
         raise RuntimeError(
             "Unable to connect to the Adzuna API."
-        ) from exc
+        ) from None
 
     return {
         "query": query,

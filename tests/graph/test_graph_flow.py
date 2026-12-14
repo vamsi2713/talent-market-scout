@@ -1,12 +1,18 @@
-from langgraph.types import Command
-
-from app.graph.builder import build_graph
 import json
 
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    ToolMessage,
+)
+from langgraph.graph.message import add_messages
+from langgraph.types import Command
 
-from app.graph.builder import build_graph, collect_postings_node
-
+from app.graph.builder import (
+    broaden_search_node,
+    build_graph,
+    collect_postings_node,
+)
 
 def test_clear_request_skips_clarification():
 
@@ -221,3 +227,47 @@ def test_collect_postings_compacts_tool_message_without_id():
     assert "postings" not in summary
     assert summary["status"] == "search_completed"
     assert result["postings"][0]["posting_id"] == "job-102"
+
+def test_broaden_search_clears_old_message_history():
+    old_messages = [
+        HumanMessage(content="Initial search request"),
+        AIMessage(content="Previous model response"),
+        ToolMessage(
+            name="search_jobs",
+            tool_call_id="old-call-1",
+            content="Large previous search result",
+        ),
+    ]
+
+    state = {
+        "search_plan": {
+            "role": "Python Developer",
+            "location": "Bengaluru",
+            "search_titles": ["Python Developer"],
+            "target_postings": 100,
+            "date_range_days": 30,
+        },
+        "search_attempt": 0,
+        "relevance_metrics": {
+            "retrieved_count": 100,
+            "eligible_count": 10,
+        },
+        "messages": old_messages,
+        "postings": [
+            {"posting_id": "job-101", "description": "Keep this posting"}
+        ],
+    }
+
+    update = broaden_search_node(state)
+
+    merged_messages = add_messages(
+        old_messages,
+        update["messages"],
+    )
+
+    assert len(merged_messages) == 1
+    assert isinstance(merged_messages[0], HumanMessage)
+    assert "search attempt 1" in merged_messages[0].content.lower()
+
+    # Clearing conversation history must not delete retrieved data.
+    assert state["postings"][0]["posting_id"] == "job-101"

@@ -1,3 +1,4 @@
+from langchain_core.messages import HumanMessage
 from app.graph.builder import (
     route_after_relevance,
     broaden_search_node,
@@ -66,8 +67,11 @@ def test_broaden_search_preserves_previous_postings():
     assert "seen_posting_ids" not in result
 
     # A new instruction must be appended to message history.
-    assert len(result["messages"]) == 1
-    assert "search attempt 1" in result["messages"][0].content
+        # The old conversation must be cleared before the retry prompt.
+    assert len(result["messages"]) == 2
+    assert result["messages"][0].id == "__remove_all__"
+    assert isinstance(result["messages"][1], HumanMessage)
+    assert "search attempt 1" in result["messages"][1].content.lower()
 
 
 def test_broaden_search_calculates_additional_target(monkeypatch):
