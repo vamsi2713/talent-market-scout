@@ -484,11 +484,42 @@ if submitted:
             st.rerun()
 
         except Exception as exc:
-            st.session_state.execution_error = str(exc)
-            st.session_state.agent_result = None
-            st.error("The agent could not complete the request.")
-            st.exception(exc)
+            import logging
 
+            logging.exception(
+                "Talent Market Scout execution failed"
+            )
+
+            st.session_state.agent_result = None
+
+            error_message = str(exc).upper()
+
+            transient_errors = (
+                "503",
+                "UNAVAILABLE",
+                "429",
+                "RESOURCE_EXHAUSTED",
+                "500",
+                "502",
+                "504",
+            )
+
+            if any(
+                code in error_message
+                for code in transient_errors
+            ):
+                friendly_message = (
+                    "The AI service is temporarily unavailable. "
+                    "Please try again shortly."
+                )
+            else:
+                friendly_message = (
+                    "The agent encountered an unexpected error. "
+                    "Please check the application logs."
+                )
+
+            st.session_state.execution_error = friendly_message
+            st.error(friendly_message)
 
 # ---------------------------------------------------------
 # Human-in-the-loop clarification

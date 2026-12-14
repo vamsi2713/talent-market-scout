@@ -1,4 +1,11 @@
 from typing import Any
+import re
+from tenacity import (
+    retry,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential,
+)
 import json
 import ast
 from app.schemas.analysis import MarketRecommendations
@@ -192,7 +199,70 @@ def plan_search_node(state: ScoutState) -> dict[str, Any]:
 
 MAX_TOOL_CALLS = 4
 
+def is_retryable_gemini_error(exc: Exception) -> bool:
+    status_code = getattr(exc, "status_code", None)
 
+    return status_code in {
+        429, 500, 502, 503, 504
+    }
+
+
+@retry(
+    retry=retry_if_exception(is_retryable_gemini_error),
+    wait=wait_exponential(
+        multiplier=1,
+        min=2,
+        max=8,
+    ),
+    stop=stop_after_attempt(3),
+    reraise=True,
+)
+def invoke_gemini(model, messages):
+    return model.invoke(messages)
+
+def is_retryable_gemini_error(
+    exc: Exception,
+) -> bool:
+    """
+    Retry only temporary Gemini API failures.
+    """
+
+    status_code = getattr(exc, "status_code", None)
+
+    if status_code is None:
+        status_code = getattr(exc, "code", None)
+
+    if status_code in {429, 500, 502, 503, 504}:
+        return True
+
+    error_message = str(exc)
+
+    match = re.search(
+        r"\b(429|500|502|503|504)\b",
+        error_message,
+    )
+
+    return match is not None
+
+
+@retry(
+    retry=retry_if_exception(
+        is_retryable_gemini_error
+    ),
+    wait=wait_exponential(
+        multiplier=1,
+        min=2,
+        max=8,
+    ),
+    stop=stop_after_attempt(3),
+    reraise=True,
+)
+def invoke_gemini(model, prompt):
+    """
+    Execute a Gemini request with bounded retries.
+    """
+
+    return model.invoke(prompt)
 
 def call_model_node(state: ScoutState, model_with_tools):
     messages = state.get("messages", [])
@@ -225,7 +295,7 @@ def call_model_node(state: ScoutState, model_with_tools):
         messages = [human_message]
         new_messages.append(human_message)
 
-    response = model_with_tools.invoke(messages)
+    response = invoke_gemini(model_with_tools, messages)
 
     requested_calls = len(response.tool_calls)
 
@@ -348,7 +418,7 @@ def build_graph(checkpointer=None, enable_retrieval=False):
             model=settings.GEMINI_MODEL,
             google_api_key=settings.GEMINI_API_KEY,
             temperature=0,
-            max_retries=1,
+            max_retries=0,
         )
 
         model_with_tools = model.bind_tools([search_jobs])
@@ -769,7 +839,10 @@ def analyze_batch_node(
     8. Return concise, evidence-based observations.
     """
 
-    qualitative = structured_model.invoke(prompt)
+    qualitative = invoke_gemini(
+    structured_model,
+    prompt,
+)
 
    
     # Validate and sanitize demand observations.
@@ -1116,7 +1189,10 @@ def generate_report_node(
 
     narrative_model = model.with_structured_output(BriefNarrative)
 
-    narrative = narrative_model.invoke(prompt)
+    narrative = invoke_gemini(
+    narrative_model,
+    prompt,
+)
 
     # Deterministic calculations and recommendations.
     salary_recommendation = build_salary_recommendation(
