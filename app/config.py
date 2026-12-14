@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     # LLM configuration
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
+    EVAL_JUDGE_MODEL: str | None = None
 
     # Adzuna configuration
     ADZUNA_APP_ID: str | None = None

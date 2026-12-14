@@ -2,6 +2,7 @@
 from langgraph.types import Command
 
 from app.graph.builder import build_graph
+from evaluations.runner import evaluate_workflow_with_judge
 
 
 def inspect_message_history(messages):
@@ -101,5 +102,61 @@ def main() -> None:
     print("Count:", len(result.get("postings", [])))
 
 
-if __name__ == "__main__":
-    main()
+    if result.get("execution_status") == "report_completed":
+        print("\n--- EVALUATION RESULTS ---")
+
+        evaluation = evaluate_workflow_with_judge(result)
+
+        deterministic = evaluation["deterministic"]
+        judge = evaluation["llm_judge"]
+
+        print("\nDeterministic Evaluation")
+        print("Score:", f"{deterministic['score']:.2f}%")
+        print("Passed checks:", deterministic["passed_checks"])
+        print("Failed checks:", deterministic["failed_checks"])
+        print(
+            "Result:",
+            "PASSED" if deterministic["passed"] else "FAILED",
+        )
+
+        if deterministic["failed_checks"] > 0:
+            print("\nFailed deterministic checks:")
+
+            for check in deterministic["checks"]:
+                if not check["passed"]:
+                    print(f"- {check['name']}: {check['message']}")
+
+        print("\nLLM Judge Evaluation")
+        print("Sampled postings:", evaluation["judge_sample_size"])
+        print("Sample scope:", evaluation["judge_scope"])
+
+        for dimension in [
+            "role_location_relevance",
+            "evidence_grounding",
+            "hiring_outlook_consistency",
+        ]:
+            result_dimension = judge[dimension]
+            print(
+                f"{dimension}: "
+                f"{result_dimension['score']}/5"
+            )
+            print("  ", result_dimension["rationale"])
+
+        print(
+            "Unsupported claims:",
+            judge["unsupported_claims"],
+        )
+        print("Strengths:", judge["strengths"])
+        print("Concerns:", judge["concerns"])
+        print("Assessment:", judge["overall_assessment"])
+
+        print(
+            "\nCombined result:",
+            "PASSED" if evaluation["overall_passed"] else "FAILED",
+        )
+
+    else:
+        print(
+            "\nEvaluation skipped: "
+            "the workflow did not complete report generation."
+        )

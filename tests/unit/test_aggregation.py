@@ -270,3 +270,64 @@ def test_aggregate_batch_results_combines_all_analysis_dimensions():
     assert result["limitations"] == [
         "Some postings did not disclose salary."
     ]
+
+def test_aggregate_skill_observations_merges_postgres_aliases():
+    batch_results = [
+        {
+            "skill_observations": [
+                {
+                    "skill": "Postgres",
+                    "evidence_posting_ids": ["job-1", "job-2"],
+                },
+            ]
+        },
+        {
+            "skill_observations": [
+                {
+                    "skill": "PostgreSQL",
+                    "evidence_posting_ids": ["job-3"],
+                },
+            ]
+        },
+    ]
+
+    result = aggregate_skill_observations(batch_results)
+
+    assert len(result) == 1
+    assert result[0].skill == "PostgreSQL"
+    assert result[0].evidence_posting_ids == [
+        "job-1", "job-2", "job-3"
+    ]
+
+def test_aggregate_demand_observations_keeps_highest_confidence():
+    batch_results = [
+        {
+            "demand_observations": [
+                {
+                    "claim": "Strong Python demand",
+                    "confidence": "low",
+                    "explanation": "Python appears frequently.",
+                    "evidence_posting_ids": ["job-1"],
+                }
+            ]
+        },
+        {
+            "demand_observations": [
+                {
+                    "claim": "Strong Python demand",
+                    "confidence": "high",
+                    "explanation": "Python appears frequently.",
+                    "evidence_posting_ids": ["job-2"],
+                }
+            ]
+        },
+    ]
+
+    result = aggregate_demand_observations(
+        batch_results,
+        total_sample_size=2,
+    )
+
+    assert len(result) == 1
+    assert result[0].confidence == "high"
+    assert result[0].posting_count == 2

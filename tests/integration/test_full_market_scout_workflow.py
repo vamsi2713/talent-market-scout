@@ -50,6 +50,20 @@ class FakeStructuredModel:
 
     def invoke(self, prompt):
         if self.schema is BatchQualitativeAnalysis:
+            postings_json = prompt.split(
+                "Job postings:\n", 1
+            )[1]
+
+            postings, _ = json.JSONDecoder().raw_decode(
+                postings_json.lstrip()
+            )
+
+            evidence_ids = [
+                posting["posting_id"]
+                for posting in postings
+            ]
+
+            first_posting_id = evidence_ids[0]
             return BatchQualitativeAnalysis(
                 demand_observations=[
                     QualitativeInsight(
@@ -58,7 +72,7 @@ class FakeStructuredModel:
                             "is represented in the retrieved sample."
                         ),
                         confidence="medium",
-                        evidence_posting_ids=["job-001"],
+                        evidence_posting_ids=[first_posting_id],
                         explanation=(
                             "The evidence includes a Python "
                             "Backend Developer posting."
@@ -68,11 +82,11 @@ class FakeStructuredModel:
                 skills=[
                     SkillObservation(
                         skill="FastAPI",
-                        evidence_posting_ids=["job-001"],
+                        evidence_posting_ids=[first_posting_id],
                     ),
                     SkillObservation(
                         skill="PostgreSQL",
-                        evidence_posting_ids=["job-001"],
+                        evidence_posting_ids=[first_posting_id],
                     ),
                 ],
                 limitations=[],
@@ -307,9 +321,8 @@ def test_full_market_scout_workflow(monkeypatch, fake_settings):
 
     assert result["final_brief"]["recommendations"]["top_skills"] == [
         "fastapi",
-        "postgresql",
+        "PostgreSQL",
     ]
-
     assert result["final_brief"]["salary_disclosure_rate"] == 100.0
 
     assert result["final_brief"]["recommendations"]["salary_band"]["evidence_count"] == 30
@@ -477,3 +490,116 @@ def test_full_workflow_exhausts_two_retries_and_preserves_postings(
         "Maximum search retries exhausted" in warning
         for warning in result["warnings"]
     )
+
+
+def test_full_workflow_processes_201_postings_in_five_batches(
+    monkeypatch,
+    fake_settings,
+):
+    """Verify the production graph processes all 201 postings."""
+
+    postings = create_mock_postings(201)
+    fake_model = FakeGeminiModel()
+
+    monkeypatch.setattr(
+        builder,
+        "get_settings",
+        lambda: fake_settings,
+    )
+
+    monkeypatch.setattr(
+        builder,
+        "ChatGoogleGenerativeAI",
+        lambda **kwargs: fake_model,
+    )
+
+    @tool("search_jobs")
+    def fake_search_jobs(
+        query: str,
+        location: str,
+        results_per_page: int = 50,
+        page: int = 1,
+        target_postings: int = 100,
+        date_range_days: int = 30,
+    ) -> dict:
+        """Return 201 deterministic mock job postings."""
+
+        return {
+            "query": query,
+            "location": location,
+            "target_postings": target_postings,
+            "date_range_days": date_range_days,
+            "total_available": len(postings),
+            "returned_count": len(postings),
+            "pages_fetched": 1,
+            "excluded_old": 0,
+            "excluded_undated": 0,
+            "target_met": True,
+            "postings": postings,
+        }
+
+    monkeypatch.setattr(
+        builder,
+        "search_jobs",
+        fake_search_jobs,
+    )
+
+    graph = builder.build_graph(enable_retrieval=True)
+
+    result = graph.invoke(
+        {
+            "request": {
+                "role": "Python Backend Developer",
+                "location": "Bengaluru",
+                "seniority": "mid",
+                "work_mode": "any",
+                "currency": "INR",
+                "salary_period": "yearly",
+            }
+        },
+        config={
+            "configurable": {
+                "thread_id": "large-volume-integration-test",
+            }
+        },
+    )
+
+    # Verify retrieval.
+    assert len(result["postings"]) == 201
+    assert len(result["eligible_postings"]) == 201
+    assert len(result["seen_posting_ids"]) == 201
+    assert len(set(result["seen_posting_ids"])) == 201
+
+    # Verify all postings were divided into five batches.
+    assert len(result["analysis_batches"]) == 5
+    assert [
+        len(batch) for batch in result["analysis_batches"]
+    ] == [50, 50, 50, 50, 1]
+
+    # Verify every posting was included exactly once.
+    flattened_postings = [
+        posting
+        for batch in result["analysis_batches"]
+        for posting in batch
+    ]
+
+    assert flattened_postings == result["eligible_postings"]
+
+    # Verify all five batches were analyzed.
+    assert len(result["batch_results"]) == 5
+    assert result["current_batch_index"] == 5
+
+    assert (
+        fake_model.structured_schemas.count(
+            BatchQualitativeAnalysis
+        ) == 5
+    )
+
+    # Verify aggregation and final report.
+    assert (
+        result["aggregated_results"]["analyzed_posting_count"]
+        == 201
+    )
+    assert result["final_brief"] is not None
+    assert result["markdown_report"]
+    assert result["execution_status"] == "report_completed"

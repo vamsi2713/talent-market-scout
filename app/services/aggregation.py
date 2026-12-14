@@ -1,8 +1,33 @@
 
-from app.schemas.analysis import SkillObservation
 from decimal import Decimal
-from app.schemas.analysis import SalaryObservation, SalaryStatistics,MarketInsight
+
+from app.schemas.analysis import (
+    MarketInsight,
+    SalaryStatistics,
+    SkillObservation,
+)
 from app.services.salary_analysis import calculate_percentile
+
+
+CONFIDENCE_RANK = {
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+}
+
+
+def normalize_skill_name(skill: str) -> str:
+    """Normalize known skill aliases to a canonical name."""
+
+    normalized = skill.strip().casefold()
+
+    aliases = {
+        "postgres": "postgresql",
+        "postgresql": "postgresql",
+    }
+
+    return aliases.get(normalized, normalized)
+
 
 def aggregate_skill_observations(
     batch_results: list[dict],
@@ -20,7 +45,7 @@ def aggregate_skill_observations(
                 skill = observation.skill
                 posting_ids = observation.evidence_posting_ids
 
-            normalized_skill = skill.strip().casefold()
+            normalized_skill = normalize_skill_name(skill)
 
             if not normalized_skill:
                 continue
@@ -36,11 +61,14 @@ def aggregate_skill_observations(
 
     return [
         SkillObservation(
-            skill=skill,
+            skill={
+                "postgresql": "PostgreSQL",
+            }.get(skill, skill),
             evidence_posting_ids=sorted(posting_ids),
         )
         for skill, posting_ids in sorted(skill_evidence.items())
     ]
+
 
 def aggregate_salary_observations(
     batch_results: list[dict],
@@ -78,7 +106,6 @@ def aggregate_salary_observations(
             if not salary.is_finite() or salary < 0:
                 continue
 
-            # A posting must contribute at most one salary.
             salaries_by_posting.setdefault(str(posting_id), salary)
 
     salaries = list(salaries_by_posting.values())
@@ -91,6 +118,7 @@ def aggregate_salary_observations(
         period=period,
         disclosed_salary_count=len(salaries),
     )
+
 
 def aggregate_demand_observations(
     batch_results: list[dict],
@@ -128,18 +156,19 @@ def aggregate_demand_observations(
                     "explanation": explanation,
                     "evidence": set(),
                 }
+            else:
+                current_confidence = aggregated[key]["confidence"]
+
+                if CONFIDENCE_RANK.get(
+                    confidence, 0
+                ) > CONFIDENCE_RANK.get(current_confidence, 0):
+                    aggregated[key]["confidence"] = confidence
 
             aggregated[key]["evidence"].update(
                 str(posting_id)
                 for posting_id in posting_ids
                 if posting_id is not None and str(posting_id).strip()
             )
-
-    confidence_rank = {
-        "low": 1,
-        "medium": 2,
-        "high": 3,
-    }
 
     results = []
 
