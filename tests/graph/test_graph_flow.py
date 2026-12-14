@@ -1,6 +1,11 @@
 from langgraph.types import Command
 
 from app.graph.builder import build_graph
+import json
+
+from langchain_core.messages import ToolMessage
+
+from app.graph.builder import build_graph, collect_postings_node
 
 
 def test_clear_request_skips_clarification():
@@ -135,3 +140,84 @@ def test_missing_role_requires_clarification():
     ]
 
     assert "role" in question_ids
+
+def test_collect_postings_preserves_data_and_compacts_tool_message():
+    posting = {
+        "posting_id": "job-101",
+        "title": "Python Developer",
+        "description": "Full job description that must remain in graph state.",
+    }
+
+    tool_message = ToolMessage(
+        name="search_jobs",
+        tool_call_id="call-101",
+        id="message-101",
+        content=json.dumps({
+            "query": "Python Developer",
+            "location": "Bangalore",
+            "target_postings": 100,
+            "date_range_days": 30,
+            "total_available": 500,
+            "returned_count": 1,
+            "pages_fetched": 1,
+            "excluded_old": 0,
+            "excluded_undated": 0,
+            "target_met": False,
+            "postings": [posting],
+        }),
+    )
+
+    result = collect_postings_node({
+        "postings": [],
+        "seen_posting_ids": [],
+        "warnings": [],
+        "messages": [tool_message],
+    })
+
+    # Full posting data must remain available.
+    assert result["postings"] == [posting]
+    assert result["postings"][0]["description"] == posting["description"]
+
+    # The conversation history must contain a compact summary.
+    compacted = result["messages"][0]
+    summary = json.loads(compacted.content)
+
+    assert "postings" not in summary
+    assert summary["returned_count"] == 1
+    assert summary["status"] == "search_completed"
+
+    # Tool message identity must be preserved.
+    assert compacted.id == "message-101"
+    assert compacted.tool_call_id == "call-101"
+
+def test_collect_postings_compacts_tool_message_without_id():
+    tool_message = ToolMessage(
+        name="search_jobs",
+        tool_call_id="call-without-message-id",
+        content=json.dumps({
+            "query": "Python Developer",
+            "location": "Bangalore",
+            "postings": [
+                {
+                    "posting_id": "job-102",
+                    "title": "Python Developer",
+                    "description": "Job description",
+                }
+            ],
+        }),
+    )
+
+    result = collect_postings_node({
+        "postings": [],
+        "seen_posting_ids": [],
+        "warnings": [],
+        "messages": [tool_message],
+    })
+
+    assert len(result["messages"]) == 1
+
+    summary = json.loads(result["messages"][0].content)
+
+    assert "postings" not in summary
+    assert summary["status"] == "search_completed"
+    assert result["postings"][0]["posting_id"] == "job-102"

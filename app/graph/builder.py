@@ -4,7 +4,7 @@ from app.schemas.analysis import MarketRecommendations
 from app.services.relevance import evaluate_postings
 from app.services.batching import create_analysis_batches
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -514,20 +514,35 @@ def build_graph(checkpointer=None, enable_retrieval=False):
     )
 
 
+
 def collect_postings_node(state: ScoutState) -> dict[str, Any]:
     """
-    Extract job postings from search_jobs ToolMessages
-    and persist them in the graph state.
+    Extract complete postings from search tool responses,
+    persist them in graph state, and compact tool messages.
     """
     postings = list(state.get("postings", []))
     seen_ids = set(state.get("seen_posting_ids", []))
     warnings = list(state.get("warnings", []))
+    compacted_messages = []
+
+    summary_fields = (
+        "query",
+        "location",
+        "target_postings",
+        "date_range_days",
+        "total_available",
+        "returned_count",
+        "pages_fetched",
+        "excluded_old",
+        "excluded_undated",
+        "target_met",
+    )
 
     for message in state.get("messages", []):
-        if message.type != "tool":
+        if not isinstance(message, ToolMessage):
             continue
 
-        if getattr(message, "name", None) != "search_jobs":
+        if message.name != "search_jobs":
             continue
 
         try:
@@ -539,7 +554,11 @@ def collect_postings_node(state: ScoutState) -> dict[str, Any]:
                 )
                 continue
 
-            returned_postings = result.get("postings", [])
+            returned_postings = result.get("postings")
+
+            # Already-compacted messages do not contain postings.
+            if returned_postings is None:
+                continue
 
             if not isinstance(returned_postings, list):
                 warnings.append(
@@ -563,6 +582,22 @@ def collect_postings_node(state: ScoutState) -> dict[str, Any]:
                     postings.append(posting)
                     seen_ids.add(posting_id)
 
+            # Keep search metadata, but remove full descriptions and postings
+            # from the conversation history sent back to the LLM.
+            summary = {
+                key: result[key]
+                for key in summary_fields
+                if key in result
+            }
+            summary["status"] = "search_completed"
+            summary["returned_count"] = len(returned_postings)
+
+            compacted_messages.append(
+                message.model_copy(
+                    update={"content": json.dumps(summary)}
+                )
+            )
+
         except (TypeError, ValueError):
             warnings.append(
                 "Could not parse a search_jobs tool response."
@@ -572,7 +607,9 @@ def collect_postings_node(state: ScoutState) -> dict[str, Any]:
         "postings": postings,
         "seen_posting_ids": list(seen_ids),
         "warnings": warnings,
+        "messages": compacted_messages,
     }
+
 
 def evaluate_relevance_node(state: ScoutState) -> dict[str, Any]:
     """

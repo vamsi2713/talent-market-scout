@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     ADZUNA_APP_KEY: str | None = None
     ADZUNA_BASE_URL: str = "https://api.adzuna.com/v1/api"
     ADZUNA_COUNTRY: str = "in"
+    ADZUNA_MAX_RETRIES: int = 2
+    ADZUNA_RETRY_BASE_SECONDS: float = 1.0
 
     # Agent configuration
     DEFAULT_TARGET_POSTINGS: int = 100

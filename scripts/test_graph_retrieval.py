@@ -160,3 +160,6 @@ def main() -> None:
             "\nEvaluation skipped: "
             "the workflow did not complete report generation."
         )
+
+if __name__ == "__main__":
+    main()

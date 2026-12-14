@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from decimal import Decimal, InvalidOperation
 import json
+import time
+from email.utils import parsedate_to_datetime
 
 import httpx
 from langchain_core.tools import tool
@@ -13,6 +15,10 @@ from pydantic import (
     field_validator,
 )
 from app.config import get_settings
+from threading import Lock
+
+_ADZUNA_SEARCH_LOCK = Lock()
+MAX_RETRY_DELAY_SECONDS = 30.0
 
 
 class JobSearchInput(BaseModel):
@@ -192,27 +198,66 @@ def normalize_adzuna_posting(
     }
 
 
+
 def fetch_adzuna_page(
     client: httpx.Client,
     url: str,
     params: dict[str, Any],
     page: int,
 ) -> dict[str, Any]:
-    """Fetch and validate one Adzuna API page."""
+    """Fetch and validate one Adzuna API page with bounded retries."""
 
-    response = client.get(
-        url.replace("/search/1", f"/search/{page}"),
-        params=params,
-    )
+    settings = get_settings()
+    page_url = url.replace("/search/1", f"/search/{page}")
 
-    response.raise_for_status()
+    for attempt in range(settings.ADZUNA_MAX_RETRIES + 1):
+        try:
+            response = client.get(
+                page_url,
+                params=params,
+            )
+            response.raise_for_status()
+            break
+
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            retryable = status_code == 429 or 500 <= status_code < 600
+
+            if not retryable or attempt >= settings.ADZUNA_MAX_RETRIES:
+                raise
+
+            retry_after = exc.response.headers.get("Retry-After")
+            delay = None
+
+            if retry_after:
+                try:
+                    delay = max(0.0, float(retry_after))
+                except ValueError:
+                    try:
+                        retry_date = parsedate_to_datetime(retry_after)
+                        delay = max(
+                            0.0,
+                            (
+                                retry_date
+                                - datetime.now(timezone.utc)
+                            ).total_seconds(),
+                        )
+                    except (TypeError, ValueError, OverflowError):
+                        delay = None
+
+            if delay is None:
+                delay = (
+                    settings.ADZUNA_RETRY_BASE_SECONDS * (2 ** attempt)
+                )
+            if delay > MAX_RETRY_DELAY_SECONDS:
+               raise
+
+            time.sleep(delay)
 
     try:
         data = response.json()
     except ValueError as exc:
-        raise RuntimeError(
-            "Adzuna returned invalid JSON."
-        ) from exc
+        raise RuntimeError("Adzuna returned invalid JSON.") from exc
 
     if not isinstance(data, dict):
         raise RuntimeError(
@@ -222,9 +267,7 @@ def fetch_adzuna_page(
     results = data.get("results")
 
     if not isinstance(results, list):
-        raise RuntimeError(
-            "Adzuna returned an invalid results list."
-        )
+        raise RuntimeError("Adzuna returned an invalid results list.")
 
     return data
 
@@ -277,7 +320,7 @@ def search_jobs(
     total_available = 0
 
     try:
-        with httpx.Client(
+        with _ADZUNA_SEARCH_LOCK, httpx.Client(
             timeout=settings.REQUEST_TIMEOUT_SECONDS
         ) as client:
 

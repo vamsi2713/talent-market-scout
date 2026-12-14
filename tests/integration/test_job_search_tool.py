@@ -3,7 +3,7 @@ from pydantic import ValidationError
 from datetime import datetime, timezone
 import json
 from unittest.mock import Mock
-
+import httpx
 from app.tools.job_search import fetch_adzuna_page
 
 from app.tools.job_search import JobSearchInput
@@ -418,3 +418,171 @@ def test_fetch_adzuna_page_rejects_invalid_results_field():
             {},
             1,
         )
+
+
+def test_fetch_adzuna_page_retries_after_429(monkeypatch):
+    from types import SimpleNamespace
+    from app.tools import job_search
+
+    monkeypatch.setattr(
+        job_search,
+        "get_settings",
+        lambda: SimpleNamespace(
+            ADZUNA_MAX_RETRIES=2,
+            ADZUNA_RETRY_BASE_SECONDS=1.0,
+        ),
+    )
+
+    sleep_mock = Mock()
+    monkeypatch.setattr(job_search.time, "sleep", sleep_mock)
+
+    rate_limited = Mock()
+    rate_limited.status_code = 429
+    rate_limited.headers = {"Retry-After": "2"}
+
+    success = Mock()
+    success.json.return_value = {"count": 1, "results": []}
+
+    client = Mock()
+    client.get.side_effect = [
+        httpx.HTTPStatusError(
+            "Rate limited",
+            request=Mock(),
+            response=rate_limited,
+        ),
+        success,
+    ]
+
+    result = job_search.fetch_adzuna_page(
+        client,
+        "https://example.com/search/1",
+        {},
+        1,
+    )
+
+    assert result == {"count": 1, "results": []}
+    assert client.get.call_count == 2
+    sleep_mock.assert_called_once_with(2.0)
+
+
+def test_fetch_adzuna_page_retries_after_server_error(monkeypatch):
+    from types import SimpleNamespace
+    from app.tools import job_search
+
+    monkeypatch.setattr(
+        job_search,
+        "get_settings",
+        lambda: SimpleNamespace(
+            ADZUNA_MAX_RETRIES=2,
+            ADZUNA_RETRY_BASE_SECONDS=1.0,
+        ),
+    )
+
+    sleep_mock = Mock()
+    monkeypatch.setattr(job_search.time, "sleep", sleep_mock)
+
+    server_error = Mock()
+    server_error.status_code = 503
+    server_error.headers = {}
+
+    success = Mock()
+    success.json.return_value = {"count": 1, "results": []}
+
+    client = Mock()
+    client.get.side_effect = [
+        httpx.HTTPStatusError(
+            "Service unavailable",
+            request=Mock(),
+            response=server_error,
+        ),
+        success,
+    ]
+
+    result = job_search.fetch_adzuna_page(
+        client,
+        "https://example.com/search/1",
+        {},
+        1,
+    )
+
+    assert result["count"] == 1
+    assert client.get.call_count == 2
+    sleep_mock.assert_called_once_with(1.0)
+
+
+def test_fetch_adzuna_page_stops_after_retry_limit(monkeypatch):
+    from types import SimpleNamespace
+    from app.tools import job_search
+
+    monkeypatch.setattr(
+        job_search,
+        "get_settings",
+        lambda: SimpleNamespace(
+            ADZUNA_MAX_RETRIES=2,
+            ADZUNA_RETRY_BASE_SECONDS=1.0,
+        ),
+    )
+
+    sleep_mock = Mock()
+    monkeypatch.setattr(job_search.time, "sleep", sleep_mock)
+
+    rate_limited = Mock()
+    rate_limited.status_code = 429
+    rate_limited.headers = {}
+
+    client = Mock()
+    client.get.side_effect = httpx.HTTPStatusError(
+        "Rate limited",
+        request=Mock(),
+        response=rate_limited,
+    )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        job_search.fetch_adzuna_page(
+            client,
+            "https://example.com/search/1",
+            {},
+            1,
+        )
+
+    assert client.get.call_count == 3
+    assert sleep_mock.call_count == 2
+
+
+def test_fetch_adzuna_page_does_not_retry_client_errors(monkeypatch):
+    from types import SimpleNamespace
+    from app.tools import job_search
+
+    monkeypatch.setattr(
+        job_search,
+        "get_settings",
+        lambda: SimpleNamespace(
+            ADZUNA_MAX_RETRIES=2,
+            ADZUNA_RETRY_BASE_SECONDS=1.0,
+        ),
+    )
+
+    sleep_mock = Mock()
+    monkeypatch.setattr(job_search.time, "sleep", sleep_mock)
+
+    bad_request = Mock()
+    bad_request.status_code = 400
+    bad_request.headers = {}
+
+    client = Mock()
+    client.get.side_effect = httpx.HTTPStatusError(
+        "Bad request",
+        request=Mock(),
+        response=bad_request,
+    )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        job_search.fetch_adzuna_page(
+            client,
+            "https://example.com/search/1",
+            {},
+            1,
+        )
+
+    client.get.assert_called_once()
+    sleep_mock.assert_not_called()
