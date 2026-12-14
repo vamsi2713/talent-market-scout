@@ -2,8 +2,8 @@
 from langgraph.types import Command
 
 from app.graph.builder import build_graph
+from app.services.relevance import evaluate_postings
 from evaluations.runner import evaluate_workflow_with_judge
-
 
 def inspect_message_history(messages):
     print("\n--- MESSAGE HISTORY DIAGNOSTIC ---")
@@ -23,6 +23,31 @@ def inspect_message_history(messages):
         if hasattr(message, "name"):
             print("Name:", message.name)
 
+def print_relevance_diagnostics(postings):
+    print("\n--- POSTING SAMPLE ---")
+
+    for posting in postings[:15]:
+        print(
+            {
+                "posting_id": posting.get("posting_id"),
+                "title": posting.get("title"),
+                "location": posting.get("location"),
+            }
+        )
+
+    relevance = evaluate_postings(
+        postings=postings,
+        role="Python Developer",
+        location="Bengaluru, India",
+    )
+
+    print("\n--- RELEVANCE BREAKDOWN ---")
+    print(relevance["relevance_metrics"])
+
+    print("\n--- FIRST 15 RELEVANCE RESULTS ---")
+
+    for item in relevance["evaluated_postings"][:15]:
+        print(item)
 
 def main() -> None:
     graph = build_graph(enable_retrieval=True)
@@ -52,34 +77,17 @@ def main() -> None:
     print("Starting LangGraph retrieval test...\n")
 
     try:
-       result = graph.invoke(initial_state, config=config)
+        result = graph.invoke(initial_state, config=config)
 
     except Exception as exc:
         print("\nGraph execution failed:", repr(exc))
 
         snapshot = graph.get_state(config)
-
         messages = snapshot.values.get("messages", [])
 
         inspect_message_history(messages)
 
         print("\nLast checkpointed node:", snapshot.next)
-
-        print("\nMessages in checkpoint:")
-
-        for index, message in enumerate(
-            snapshot.values.get("messages", [])
-        ):
-            print(f"\nMessage {index + 1}")
-            print("Type:", message.type)
-            print("ID:", message.id)
-            print("Name:", getattr(message, "name", None))
-            print(
-                "Tool call ID:",
-                getattr(message, "tool_call_id", None),
-            )
-            print("Tool calls:", getattr(message, "tool_calls", []))
-            print("Content:", str(message.content)[:500])
 
         raise
 
@@ -87,6 +95,10 @@ def main() -> None:
     print("Execution status:", result.get("execution_status"))
     print("Tool calls:", result.get("tool_call_count", 0))
     print("Errors:", result.get("errors", []))
+
+    print("\nWarnings:")
+    for warning in result.get("warnings", []):
+        print(warning)
 
     print("\nConversation history:")
 
@@ -98,9 +110,17 @@ def main() -> None:
 
         print("Content:", message.content)
 
-    print("\nRetrieved postings stored in state:")
-    print("Count:", len(result.get("postings", [])))
+    postings = result.get("postings", [])
 
+    print("\nRetrieved postings stored in state:")
+    print("Count:", len(postings))
+
+    print_relevance_diagnostics(postings)
+
+    print(
+        "\nTool message diagnostics:",
+        result.get("tool_message_diagnostics", []),
+    )
 
     if result.get("execution_status") == "report_completed":
         print("\n--- EVALUATION RESULTS ---")
@@ -124,7 +144,10 @@ def main() -> None:
 
             for check in deterministic["checks"]:
                 if not check["passed"]:
-                    print(f"- {check['name']}: {check['message']}")
+                    print(
+                        f"- {check['name']}: "
+                        f"{check.get('details', check.get('message', 'No details available'))}"
+                    )
 
         print("\nLLM Judge Evaluation")
         print("Sampled postings:", evaluation["judge_sample_size"])
@@ -136,6 +159,7 @@ def main() -> None:
             "hiring_outlook_consistency",
         ]:
             result_dimension = judge[dimension]
+
             print(
                 f"{dimension}: "
                 f"{result_dimension['score']}/5"

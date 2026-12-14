@@ -158,7 +158,7 @@ def test_collect_postings_preserves_data_and_compacts_tool_message():
         name="search_jobs",
         tool_call_id="call-101",
         id="message-101",
-        content=json.dumps({
+        content={
             "query": "Python Developer",
             "location": "Bangalore",
             "target_postings": 100,
@@ -170,7 +170,7 @@ def test_collect_postings_preserves_data_and_compacts_tool_message():
             "excluded_undated": 0,
             "target_met": False,
             "postings": [posting],
-        }),
+        },
     )
 
     result = collect_postings_node({

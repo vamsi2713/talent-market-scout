@@ -1,5 +1,6 @@
 from typing import Any
 import json
+import ast
 from app.schemas.analysis import MarketRecommendations
 from app.services.relevance import evaluate_postings
 from app.services.batching import create_analysis_batches
@@ -543,11 +544,23 @@ def collect_postings_node(state: ScoutState) -> dict[str, Any]:
         if not isinstance(message, ToolMessage):
             continue
 
+
         if message.name != "search_jobs":
             continue
 
         try:
-            result = json.loads(message.content)
+            if isinstance(message.content, dict):
+                result = message.content
+            elif isinstance(message.content, str):
+                try:
+                    result = json.loads(message.content)
+                except json.JSONDecodeError:
+                    result = ast.literal_eval(message.content)
+            else:
+                warnings.append(
+                    "search_jobs returned an unsupported content format."
+                )
+                continue
 
             if not isinstance(result, dict):
                 warnings.append(
@@ -599,11 +612,13 @@ def collect_postings_node(state: ScoutState) -> dict[str, Any]:
                 )
             )
 
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, SyntaxError) as exc:
             warnings.append(
-                "Could not parse a search_jobs tool response."
+                f"Could not parse search_jobs response: "
+                f"content_type={type(message.content).__name__}, "
+                f"error={exc!r}, "
+                f"preview={str(message.content)[:300]!r}"
             )
-
     return {
         "postings": postings,
         "seen_posting_ids": list(seen_ids),
@@ -1003,6 +1018,7 @@ def aggregate_results_node(state: ScoutState) -> dict[str, Any]:
     }
 
 
+
 def generate_report_node(
     state: ScoutState,
     model,
@@ -1023,10 +1039,12 @@ def generate_report_node(
     ]
 
     salary_statistics = aggregated_results["salary_statistics"]
-
     skill_observations = aggregated_results["skill_observations"]
-
     demand_observations = aggregated_results["demand_observations"]
+
+    existing_limitations = list(
+        aggregated_results.get("limitations", [])
+    )
 
     # Prepare evidence for qualitative narrative generation.
     evidence = {
@@ -1047,34 +1065,53 @@ def generate_report_node(
             }
             for observation in skill_observations
         ],
-        "limitations": aggregated_results["limitations"],
+        "limitations": existing_limitations,
     }
 
     prompt = f"""
-    You are preparing a hiring market research brief.
+    You are preparing a professional hiring market research brief.
 
-    Generate a concise, evidence-grounded narrative using only
-    the supplied market evidence.
+    Generate a concise narrative using only the supplied evidence.
 
     Market evidence:
     {json.dumps(evidence, indent=2)}
 
-    Requirements:
+    STRICT EVIDENCE RULES:
 
-    1. Write a market summary in exactly 2-3 sentences.
-    2. Select one hiring outlook:
+    1. Describe only patterns observed in the supplied job postings.
+    2. Do not claim that the market is shifting, growing, declining,
+       increasing, decreasing, or changing over time.
+       Historical or time-series evidence has not been supplied.
+    3. Do not generalize the sample findings to the entire
+       Bengaluru job market.
+    4. Do not describe a skill as dominant, widespread, or highly
+       demanded unless its posting count supports that description.
+    5. Do not invent employer demand, market statistics,
+       salary figures, or skill frequencies.
+    6. Treat the analyzed posting count as the size of this dataset,
+       not as the total number of jobs in the market.
+    7. Carefully consider the supplied limitations. If the dataset
+       is concentrated among a small number of recruiters or
+       employers, explicitly acknowledge the potential sampling bias.
+    8. Do not make claims about recruiter concentration unless
+       that limitation is present in the supplied evidence.
+    9. Do not interpret missing salary data as low salaries.
+    10. Base the hiring outlook only on the observed role requirements,
+        skill combinations, and other supplied evidence.
+    11. If the sample is zero or insufficient, explicitly state
+        that a reliable market assessment cannot be made.
+    12. Do not present assumptions or interpretations as facts.
+
+    OUTPUT REQUIREMENTS:
+
+    1. Write the market summary in exactly 2-3 sentences.
+    2. Select exactly one hiring outlook:
        - Favourable
        - Competitive
        - Hard to fill
-    3. Explain the hiring outlook using the available evidence.
-    4. Do not invent market statistics, salary figures,
-       employer demand, or skill frequencies.
-    5. Do not interpret missing salary data as low salaries.
-    6. If the sample size is zero or insufficient, explicitly
-       communicate the evidence limitation.
-    7. Do not make claims unsupported by the supplied evidence.
-
-    Return only the requested structured narrative.
+    3. Explain the selected outlook using specific supplied evidence.
+    4. Keep the explanation consistent with the sample limitations.
+    5. Return only the requested structured narrative.
     """
 
     narrative_model = model.with_structured_output(BriefNarrative)
@@ -1103,8 +1140,7 @@ def generate_report_node(
     warnings = list(state.get("warnings", []))
     errors = list(state.get("errors", []))
 
-    limitations = list(aggregated_results["limitations"])
-
+    limitations = list(existing_limitations)
     limitations.extend(warnings)
     limitations.extend(errors)
 

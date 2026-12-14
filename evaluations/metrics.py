@@ -50,6 +50,15 @@ def evaluate_report(
 
     checks = []
 
+    if not eligible_postings:
+        return _build_result([{
+            "name": "non_empty_evidence",
+            "passed": False,
+            "details": (
+                "Cannot pass evaluation without eligible job postings."
+            ),
+        }])
+
     def record(name: str, passed: bool, details: str) -> None:
         checks.append({
             "name": name,

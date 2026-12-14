@@ -12,6 +12,12 @@ SYNONYMS = {
     "qa": {"qa", "quality", "testing", "test"},
 }
 
+# Common city aliases.
+LOCATION_ALIASES = {
+    "bengaluru": {"bengaluru", "bangalore"},
+    "bangalore": {"bengaluru", "bangalore"},
+}
+
 # These words are too generic to establish role relevance.
 GENERIC_TERMS = {
     "junior",
@@ -33,6 +39,9 @@ GENERIC_TERMS = {
 
 def tokenize(value: str) -> set[str]:
     """Convert text into normalized searchable tokens."""
+    if not isinstance(value, str):
+        return set()
+
     return set(re.findall(r"[a-z0-9]+", value.lower()))
 
 
@@ -52,23 +61,69 @@ def location_matches(
     posting_location: str,
     requested_location: str,
 ) -> bool:
-    """Check location compatibility, including common city aliases."""
+    """
+    Check whether a posting belongs to the requested geographic market.
 
-    aliases = {
-        "bengaluru": {"bengaluru", "bangalore"},
-        "bangalore": {"bengaluru", "bangalore"},
-    }
+    City names are matched independently of state and country suffixes.
+    Known city aliases, such as Bengaluru and Bangalore, are supported.
+    """
 
-    requested = requested_location.strip().lower()
-    actual = posting_location.strip().lower()
+    if not isinstance(posting_location, str):
+        return False
 
-    accepted_names = aliases.get(requested, {requested})
+    if not isinstance(requested_location, str):
+        return False
 
-    return any(
-        name in actual
-        for name in accepted_names
+    posting_location = posting_location.strip()
+    requested_location = requested_location.strip()
+
+    if not posting_location or not requested_location:
+        return False
+
+    actual_tokens = tokenize(posting_location)
+
+    # Use the first comma-separated component as the requested city/area.
+    requested_area = requested_location.split(",")[0].strip()
+    requested_tokens = tokenize(requested_area)
+
+    if not requested_tokens:
+        return False
+
+    # Match known city aliases.
+    requested_city = next(
+        (
+            token
+            for token in requested_tokens
+            if token in LOCATION_ALIASES
+        ),
+        None,
     )
 
+    if requested_city:
+        accepted_names = LOCATION_ALIASES[requested_city]
+        return bool(accepted_names & actual_tokens)
+
+    # For other cities, require all requested area tokens to match.
+    return requested_tokens.issubset(actual_tokens)
+
+
+def build_role_term_groups(role: str) -> dict[str, set[str]]:
+    """Map each requested role keyword to its accepted variations."""
+
+    terms = tokenize(role) - GENERIC_TERMS
+    groups = {}
+
+    for term in terms:
+        variations = SYNONYMS.get(term, {term})
+
+        normalized_variations = set()
+
+        for variation in variations:
+            normalized_variations.update(tokenize(variation))
+
+        groups[term] = normalized_variations
+
+    return groups
 
 
 def evaluate_posting(
@@ -160,7 +215,6 @@ def evaluate_posting(
     }
 
 
-
 def evaluate_postings(
     postings: list[dict[str, Any]],
     role: str,
@@ -176,7 +230,7 @@ def evaluate_postings(
     eligible_ids = {
         item["posting_id"]
         for item in evaluations
-        if item["eligible"]
+        if item["eligible"] and item["posting_id"] is not None
     }
 
     eligible_postings = [
@@ -201,22 +255,3 @@ def evaluate_postings(
             ) if total else 0.0,
         },
     }
-
-
-def build_role_term_groups(role: str) -> dict[str, set[str]]:
-    """Map each requested role keyword to its accepted variations."""
-
-    terms = tokenize(role) - GENERIC_TERMS
-    groups = {}
-
-    for term in terms:
-        variations = SYNONYMS.get(term, {term})
-
-        normalized_variations = set()
-
-        for variation in variations:
-            normalized_variations.update(tokenize(variation))
-
-        groups[term] = normalized_variations
-
-    return groups

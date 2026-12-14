@@ -191,8 +191,8 @@ def normalize_adzuna_posting(
         "source_url": item.get("redirect_url"),
         "source_name": "Adzuna",
         "posted_at": item.get("created"),
-        "salary_min": salary_min,
-        "salary_max": salary_max,
+        "salary_min": float(salary_min) if salary_min is not None else None,
+        "salary_max": float(salary_max) if salary_max is not None else None,
         "salary_currency": "INR",
         "salary_period": None,
     }
